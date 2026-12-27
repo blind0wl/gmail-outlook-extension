@@ -658,7 +658,7 @@ import { normalizeSoundSettings, setMuted, setVolume, SOUND_SETTINGS_KEY, soundC
         mailErrors[key] = code === "check-mailbox" ? unconfirmedMessage
           : code === "gmail-changed" ? "Gmail’s session interface changed. Open Gmail to manage this conversation."
           : code === "undo-expired" ? "Undo is no longer available here. Check your mailbox; the mail may already be restored. If it is still in Trash, restore it there."
-          : code === "sign-in" ? "Sign in to this account in Settings, then try again."
+          : code === "sign-in" ? (actionItem?.provider === "gmail" ? "Open Gmail in a tab, then try again." : "Sign in to this account in Settings, then try again.")
           : code === "pending" ? "This action is already queued. Wait for it to finish."
           : "Could not complete the action. The mailbox service is unavailable or rejected the request. Check your mailbox before trying again.";
         setStatus(mailErrors[key], "error");
