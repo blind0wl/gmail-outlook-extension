@@ -54,6 +54,10 @@ export async function mutateOutlookMessage(token, id, action, folder = 'inbox', 
 // slots afresh; read-only body fetches may reuse the last verified session for
 // a minute so opening a second message does not repeat the slot and key reads.
 const READ_SESSION_TTL_MS = 60_000;
+const ACTION_COOKIE_TIMEOUT_MS = 20_000;
+// Actions share one queue, so a failed wait must not repeat for each of them.
+const ACTION_COOKIE_RETRY_MS = 5 * 60_000;
+const actionCookieRetryAt = new Map();
 const readSessions = new Map();
 
 export function clearGmailSessionCache(account) {
@@ -66,12 +70,40 @@ export async function gmailReadSession(account) {
   const cached = readSessions.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.session;
   if (cached) readSessions.delete(key);
-  const session = await gmailSession(account);
+  const session = await gmailSession(account, false, false);
   readSessions.set(key, { session, expiresAt: Date.now() + READ_SESSION_TTL_MS });
   return session;
 }
 
-export async function gmailSession(account, forUndo = false) {
+const actionCookie = base => globalThis.chrome?.cookies?.get({ name: 'GMAIL_AT', url: base });
+
+// Gmail creates the GMAIL_AT session cookie only when its page loads in a tab,
+// never on a worker fetch, and browsers may drop it on restart. Load Gmail in
+// a background tab just long enough for the cookie to appear.
+async function createActionCookie(base) {
+  if (Date.now() < (actionCookieRetryAt.get(base) ?? 0)) return;
+  let tab, userOpened = false;
+  const onActivated = ({ tabId }) => { if (tabId === tab?.id) userOpened = true; };
+  try {
+    chrome.tabs.onActivated.addListener(onActivated);
+    tab = await chrome.tabs.create({ url: base, active: false });
+    const deadline = Date.now() + ACTION_COOKIE_TIMEOUT_MS;
+    while (!(await actionCookie(base))?.value) {
+      if (Date.now() >= deadline) {
+        actionCookieRetryAt.set(base, Date.now() + ACTION_COOKIE_RETRY_MS);
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  } catch { /* The caller reports sign-in when the cookie is still missing. */ }
+  finally {
+    chrome.tabs.onActivated.removeListener(onActivated);
+    // Leave the tab alone if the user ever switched to it.
+    if (tab && !userOpened) await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+export async function gmailSession(account, forUndo = false, forWrite = true) {
   let unavailable = false;
   for (let slot = 0; slot < 10; slot++) {
     let feed;
@@ -91,12 +123,14 @@ export async function gmailSession(account, forUndo = false) {
     if (!key) throw new MailActionError('gmail-changed');
     const appInfo = forUndo ? parseGmailUndoAppInfo(html, key) : null;
     if (forUndo && !appInfo) throw new MailActionError('gmail-changed');
+    if (forWrite && !(await actionCookie(base))?.value) await createActionCookie(base);
     // Recheck ownership after collecting session values, before any write.
     const check = await request(base + 'feed/atom', { credentials: 'include', cache: 'no-store' });
     if (parseFeed(await check.text(), slot).account !== account.toLowerCase()) throw new MailActionError('sign-in');
+    if (!forWrite) return { base, key };
     // Session GETs can update cookies. Take the action token last so the POST
     // does not pair a fresh session cookie with a token captured beforehand.
-    const cookie = await globalThis.chrome?.cookies?.get({ name: 'GMAIL_AT', url: base });
+    const cookie = await actionCookie(base);
     if (!cookie?.value) throw new MailActionError('sign-in');
     return { base, csrf: cookie.value, key, ...(forUndo ? { appInfo } : {}) };
   }

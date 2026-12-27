@@ -94,7 +94,9 @@ sign in to Outlook again from the popup.
   fetched when opened and retained only while the popup is open.
 - Gmail uses the signed-in browser session and an unsupported private session
   protocol. It shows a bounded recent unread feed, and Gmail actions affect the
-  whole conversation. Changes to Gmail's private protocol may break access or
+  whole conversation. If the browser has dropped Gmail's action cookie, for
+  example after a restart, the first action briefly opens Gmail in a background
+  tab to restore it. Changes to Gmail's private protocol may break access or
   actions.
 - Outlook uses Microsoft Graph for a bounded set of recent inbox messages.
   Outlook actions affect one message. A failure for one account does not stop
