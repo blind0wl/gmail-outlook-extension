@@ -155,3 +155,12 @@ test("worker completes and persists explicit reads after the popup is discarded"
     assert.equal(reopened.displayedItems().some((entry) => entry.key === item.key), false);
   }
 });
+
+for (const [item, expected] of [[messages[0], /Open Gmail in a tab/], [messages[2], /in Settings/]]) {
+  test(`a sign-in failure tells ${item.provider} users what fixes it`, async () => {
+    const ui = popup([item], async () => ({ ok: false, code: "sign-in" }));
+    ui.activateMailAction(item.key, "read", enabledButton);
+    await new Promise(setImmediate);
+    assert.match(ui.mailErrors[item.key], expected);
+  });
+}
