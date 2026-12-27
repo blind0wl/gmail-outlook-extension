@@ -82,8 +82,10 @@ const actionCookie = base => globalThis.chrome?.cookies?.get({ name: 'GMAIL_AT',
 // a background tab just long enough for the cookie to appear.
 async function createActionCookie(base) {
   if (Date.now() < (actionCookieRetryAt.get(base) ?? 0)) return;
-  let tab;
+  let tab, userOpened = false;
+  const onActivated = ({ tabId }) => { if (tabId === tab?.id) userOpened = true; };
   try {
+    chrome.tabs.onActivated.addListener(onActivated);
     tab = await chrome.tabs.create({ url: base, active: false });
     const deadline = Date.now() + ACTION_COOKIE_TIMEOUT_MS;
     while (!(await actionCookie(base))?.value) {
@@ -95,10 +97,9 @@ async function createActionCookie(base) {
     }
   } catch { /* The caller reports sign-in when the cookie is still missing. */ }
   finally {
-    // Leave the tab alone once the user has switched to it.
-    try {
-      if (tab && !(await chrome.tabs.get(tab.id)).active) await chrome.tabs.remove(tab.id);
-    } catch { /* The user already closed it. */ }
+    chrome.tabs.onActivated.removeListener(onActivated);
+    // Leave the tab alone if the user ever switched to it.
+    if (tab && !userOpened) await chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 

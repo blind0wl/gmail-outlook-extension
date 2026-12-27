@@ -10,6 +10,7 @@ const BASE = "https://mail.google.com/mail/u/1/";
 function browser({ tabSetsCookie = true, hasCookie = false, userOpensTab = false, onRecheck } = {}) {
   const events = [];
   const open = new Set();
+  const listeners = new Set();
   let cookie = hasCookie ? { value: "action-token" } : null;
   globalThis.fetch = async (url) => {
     const slot = /\/u\/(\d+)\//.exec(url)[1];
@@ -31,13 +32,20 @@ function browser({ tabSetsCookie = true, hasCookie = false, userOpensTab = false
         assert.deepEqual(options, { url: BASE, active: false });
         open.add(7);
         if (tabSetsCookie) setTimeout(() => { cookie = { value: "action-token" }; }, 10);
+        // The user looks at the tab, then goes back to another one.
+        if (userOpensTab) setTimeout(() => {
+          for (const tabId of [7, 1]) for (const listener of listeners) listener({ tabId });
+        }, 5);
         return { id: 7 };
       },
-      async get(id) { return { id, active: userOpensTab }; },
+      onActivated: {
+        addListener(listener) { listeners.add(listener); },
+        removeListener(listener) { listeners.delete(listener); },
+      },
       async remove(id) { open.delete(id); },
     },
   };
-  return { events, open };
+  return { events, open, listeners };
 }
 
 test("a missing Gmail action cookie is created by a background tab that is then closed", async () => {
@@ -58,10 +66,11 @@ test("the action uses the cookie as it stands after the ownership check", async 
   assert.equal((await gmailSession(ACCOUNT)).csrf, "rotated-token");
 });
 
-test("a recovery tab the user switched to stays open", async () => {
-  const { open } = browser({ userOpensTab: true });
+test("a recovery tab the user switched to stays open, even after they leave it", async () => {
+  const { open, listeners } = browser({ userOpensTab: true });
   assert.equal((await gmailSession(ACCOUNT)).csrf, "action-token");
   assert.equal(open.size, 1);
+  assert.equal(listeners.size, 0);
 });
 
 test("an existing action cookie opens no tab", async () => {
