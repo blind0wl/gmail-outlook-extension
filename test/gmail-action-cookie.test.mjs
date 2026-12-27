@@ -7,7 +7,7 @@ const BASE = "https://mail.google.com/mail/u/1/";
 
 // Gmail serves the signed-in page to a background fetch without setting
 // GMAIL_AT; only loading Gmail in a tab creates the cookie.
-function browser({ tabSetsCookie = true, hasCookie = false } = {}) {
+function browser({ tabSetsCookie = true, hasCookie = false, userOpensTab = false, onRecheck } = {}) {
   const events = [];
   const open = new Set();
   let cookie = hasCookie ? { value: "action-token" } : null;
@@ -15,7 +15,9 @@ function browser({ tabSetsCookie = true, hasCookie = false } = {}) {
     const slot = /\/u\/(\d+)\//.exec(url)[1];
     const feed = url.endsWith("/feed/atom");
     events.push(feed ? `feed ${slot}` : `page ${slot}`);
-    const owner = slot === "1" ? ACCOUNT : "other@example.com";
+    if (feed && events.includes("page 1")) cookie = onRecheck?.cookie ?? cookie;
+    const owner = feed && events.includes("page 1") && onRecheck?.owner ? onRecheck.owner
+      : slot === "1" ? ACCOUNT : "other@example.com";
     const text = feed
       ? `<feed><title>Gmail - Inbox for ${owner}</title><fullcount>0</fullcount></feed>`
       : '<script>var GM_ID_KEY = "session-key";</script>';
@@ -31,6 +33,7 @@ function browser({ tabSetsCookie = true, hasCookie = false } = {}) {
         if (tabSetsCookie) setTimeout(() => { cookie = { value: "action-token" }; }, 10);
         return { id: 7 };
       },
+      async get(id) { return { id, active: userOpensTab }; },
       async remove(id) { open.delete(id); },
     },
   };
@@ -42,8 +45,23 @@ test("a missing Gmail action cookie is created by a background tab that is then 
   const session = await gmailSession(ACCOUNT);
   assert.equal(session.csrf, "action-token");
   assert.equal(open.size, 0);
-  // Ownership is still verified after the tab, right before any write.
   assert.deepEqual(events.slice(events.indexOf("tab")), ["tab", "feed 1"]);
+});
+
+test("the slot changing account while the tab loads stops the action", async () => {
+  browser({ onRecheck: { owner: "other@example.com" } });
+  await assert.rejects(gmailSession(ACCOUNT), { code: "sign-in" });
+});
+
+test("the action uses the cookie as it stands after the ownership check", async () => {
+  browser({ onRecheck: { cookie: { value: "rotated-token" } } });
+  assert.equal((await gmailSession(ACCOUNT)).csrf, "rotated-token");
+});
+
+test("a recovery tab the user switched to stays open", async () => {
+  const { open } = browser({ userOpensTab: true });
+  assert.equal((await gmailSession(ACCOUNT)).csrf, "action-token");
+  assert.equal(open.size, 1);
 });
 
 test("an existing action cookie opens no tab", async () => {
@@ -59,12 +77,17 @@ test("reading a message needs neither the action cookie nor a tab", async () => 
   assert.equal(events.includes("tab"), false);
 });
 
-test("a tab that never yields the cookie is closed and reports sign-in", async (t) => {
-  const { open } = browser({ tabSetsCookie: false });
+test("a tab that never yields the cookie is closed, reports sign-in and is not retried at once", async (t) => {
+  const { events, open } = browser({ tabSetsCookie: false });
   const realNow = Date.now;
   t.after(() => { Date.now = realNow; });
   let now = realNow();
   Date.now = () => (now += 5_000);
   await assert.rejects(gmailSession(ACCOUNT), { code: "sign-in" });
+  await assert.rejects(gmailSession(ACCOUNT), { code: "sign-in" });
+  assert.equal(events.filter((event) => event === "tab").length, 1);
+  now += 5 * 60_000;
+  await assert.rejects(gmailSession(ACCOUNT), { code: "sign-in" });
+  assert.equal(events.filter((event) => event === "tab").length, 2);
   assert.equal(open.size, 0);
 });

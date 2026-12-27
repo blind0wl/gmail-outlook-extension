@@ -55,6 +55,9 @@ export async function mutateOutlookMessage(token, id, action, folder = 'inbox', 
 // a minute so opening a second message does not repeat the slot and key reads.
 const READ_SESSION_TTL_MS = 60_000;
 const ACTION_COOKIE_TIMEOUT_MS = 20_000;
+// Actions share one queue, so a failed wait must not repeat for each of them.
+const ACTION_COOKIE_RETRY_MS = 5 * 60_000;
+const actionCookieRetryAt = new Map();
 const readSessions = new Map();
 
 export function clearGmailSessionCache(account) {
@@ -78,16 +81,24 @@ const actionCookie = base => globalThis.chrome?.cookies?.get({ name: 'GMAIL_AT',
 // never on a worker fetch, and browsers may drop it on restart. Load Gmail in
 // a background tab just long enough for the cookie to appear.
 async function createActionCookie(base) {
+  if (Date.now() < (actionCookieRetryAt.get(base) ?? 0)) return;
   let tab;
   try {
     tab = await chrome.tabs.create({ url: base, active: false });
     const deadline = Date.now() + ACTION_COOKIE_TIMEOUT_MS;
-    while (Date.now() < deadline && !(await actionCookie(base))?.value) {
+    while (!(await actionCookie(base))?.value) {
+      if (Date.now() >= deadline) {
+        actionCookieRetryAt.set(base, Date.now() + ACTION_COOKIE_RETRY_MS);
+        break;
+      }
       await new Promise(resolve => setTimeout(resolve, 200));
     }
   } catch { /* The caller reports sign-in when the cookie is still missing. */ }
   finally {
-    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    // Leave the tab alone once the user has switched to it.
+    try {
+      if (tab && !(await chrome.tabs.get(tab.id)).active) await chrome.tabs.remove(tab.id);
+    } catch { /* The user already closed it. */ }
   }
 }
 
